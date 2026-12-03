@@ -74,6 +74,7 @@ jobs:
           done
           test "$ready" -eq 1
           jq -e '.lease_healthy == true and .feeds_connected == .feeds_total and .feeds_total >= 4' /tmp/ready.json
+          PG_HEALTH_PORT=18080 make -s -C .. health ready
 
           code=$(curl -sS -o /tmp/denied.json -w '%{http_code}' http://127.0.0.1:18787/v1/snapshot)
           test "$code" = "401"
@@ -112,6 +113,12 @@ jobs:
           kill -INT "$pid"
           wait "$pid"
           trap - EXIT
+          for probe in health ready; do
+            if PG_HEALTH_PORT=18080 make -s -C .. "$probe"; then
+              echo "make $probe reported success after shutdown"
+              exit 1
+            fi
+          done
 
       - name: Stale market data must force SAFE_HOLD
         shell: bash
@@ -161,6 +168,10 @@ jobs:
             sleep 1
           done
           test "$stale" -eq 1
+          if PG_HEALTH_PORT=18080 make -s -C .. ready; then
+            echo "make ready reported success for an HTTP 503"
+            exit 1
+          fi
 
           curl -fsS             -H "Authorization: Bearer $PG_OBSERVABILITY_TOKEN"             http://127.0.0.1:18787/v1/snapshot >/tmp/stale-snapshot.json
           jq -e '
