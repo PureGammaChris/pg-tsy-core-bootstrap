@@ -209,7 +209,16 @@ fn replay_policy_features(registry: &StrategyRegistry, path: &Path) -> Result<()
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt().with_env_filter("info").init();
+    let args = env::args().skip(1).collect::<Vec<_>>();
+    let tracing = tracing_subscriber::fmt().with_env_filter("info");
+    if matches!(
+        args.first().map(String::as_str),
+        Some("--replay-market-events" | "--replay-policy-features")
+    ) {
+        tracing.with_writer(std::io::stderr).init();
+    } else {
+        tracing.init();
+    }
     let config = RunConfig::from_env().context("invalid runtime configuration")?;
     tracing::info!(
         environment = %config.environment,
@@ -221,7 +230,6 @@ async fn main() -> Result<()> {
     );
 
     let mut registry = load_strategy_registry()?;
-    let args = env::args().skip(1).collect::<Vec<_>>();
 
     if args.first().map(String::as_str) == Some("--serve") {
         if args.len() != 1 {

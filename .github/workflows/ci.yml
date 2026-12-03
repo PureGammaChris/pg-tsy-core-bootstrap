@@ -85,8 +85,8 @@ jobs:
           cp data/replay/policy_features.jsonl "$fixture_dir/policy features.jsonl"
           make -s strategy-replay EVENTS="$PWD/$fixture_dir/market events.jsonl" STRATEGY_DIR="$PWD/$fixture_dir/strategies" > "$fixture_dir/market.out"
           make -s policy-replay FEATURES="$fixture_dir/policy features.jsonl" STRATEGY_DIR="../$fixture_dir/strategies" > "$fixture_dir/policy.out"
-          grep -q '"path":"portable_policy_live"' "$fixture_dir/market.out"
-          grep -q '"path":"portable_policy_fixture"' "$fixture_dir/policy.out"
+          jq -se 'any(.[]; .path == "portable_policy_live")' "$fixture_dir/market.out"
+          jq -se 'any(.[]; .path == "portable_policy_fixture")' "$fixture_dir/policy.out"
 
   rust-integrations:
     runs-on: ubuntu-latest
