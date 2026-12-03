@@ -44,10 +44,10 @@ docker-logs:
 	docker compose logs -f --tail=200 pg-core
 
 health:
-	curl --fail --silent http://127.0.0.1:$${PG_HEALTH_PORT:-8080}/healthz; echo
+	curl --fail --silent --show-error http://127.0.0.1:$${PG_HEALTH_PORT:-8080}/healthz && echo
 
 ready:
-	curl --fail --silent http://127.0.0.1:$${PG_HEALTH_PORT:-8080}/readyz; echo
+	curl --fail --silent --show-error http://127.0.0.1:$${PG_HEALTH_PORT:-8080}/readyz && echo
 
 # Ask the running daemon to re-validate and swap strategy definitions in place.
 # The operator surface can never submit, cancel or flatten anything directly.
