@@ -1,5 +1,6 @@
 [package]
 name = "pg-core"
+default-run = "pg-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

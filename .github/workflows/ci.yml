@@ -75,6 +75,41 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      - name: Replay fixtures using absolute and relative paths with spaces
+        working-directory: .
+        run: |
+          fixture_dir=$(mktemp -d './replay fixtures.XXXXXX')
+          trap 'rm -rf "$fixture_dir"' EXIT
+          cp -R data/replay/strategies "$fixture_dir/strategies"
+          cp data/replay/hype.jsonl "$fixture_dir/market events.jsonl"
+          cp data/replay/policy_features.jsonl "$fixture_dir/policy features.jsonl"
+          make -s strategy-replay EVENTS="$PWD/$fixture_dir/market events.jsonl" STRATEGY_DIR="$PWD/$fixture_dir/strategies" > "$fixture_dir/market.out"
+          make -s policy-replay FEATURES="$fixture_dir/policy features.jsonl" STRATEGY_DIR="../$fixture_dir/strategies" > "$fixture_dir/policy.out"
+          python3 - "$fixture_dir" <<'PYTHON'
+          import json
+          import sys
+          from pathlib import Path
+
+          def reject_nonfinite(value):
+              raise ValueError(f"non-finite JSON number {value}")
+
+          for filename, expected, allowed in [
+              ("market.out", "portable_policy_live", ("legacy_automation", "portable_policy_live")),
+              ("policy.out", "portable_policy_fixture", ("portable_policy_fixture",)),
+          ]:
+              found = False
+              with (Path(sys.argv[1]) / filename).open(encoding="utf-8") as stream:
+                  for number, line in enumerate(stream, 1):
+                      try:
+                          row = json.loads(line, parse_constant=reject_nonfinite)
+                      except ValueError as error:
+                          sys.exit(f"{filename}:{number}: invalid JSONL: {error}")
+                      if not isinstance(row, dict) or row.get("path") not in allowed:
+                          sys.exit(f"{filename}:{number}: unexpected replay record")
+                      found = found or row["path"] == expected
+              if not found:
+                  sys.exit(f"{filename}: missing {expected} record")
+          PYTHON
 
   rust-integrations:
     runs-on: ubuntu-latest

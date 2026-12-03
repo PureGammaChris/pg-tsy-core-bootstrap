@@ -23,16 +23,21 @@ rust-docker:
 	pwsh ./scripts/rust-docker.ps1 "clippy --workspace --all-targets -- -D warnings"
 	pwsh ./scripts/rust-docker.ps1 "test --workspace"
 
+strategy-validate strategy-replay policy-replay: export PG_STRATEGY_DIR = $(STRATEGY_DIR)
+
 strategy-validate:
-	cd rust && PG_INSTANCE_ID=local-strategy-validate PG_STRATEGY_DIR=$(STRATEGY_DIR) cargo run -p pg-core
+	cd rust && PG_INSTANCE_ID=local-strategy-validate cargo run -p pg-core
 
-strategy-replay:
-	@if [ -z "$(EVENTS)" ]; then echo 'usage: make strategy-replay EVENTS=path/to/events.jsonl [STRATEGY_DIR=../data/replay/strategies]'; exit 2; fi
-	cd rust && PG_INSTANCE_ID=local-strategy-replay PG_STRATEGY_DIR=$(STRATEGY_DIR) cargo run -p pg-core -- --replay-market-events ../$(EVENTS)
+strategy-replay: input_var = EVENTS
+strategy-replay: replay_flag = --replay-market-events
+policy-replay: input_var = FEATURES
+policy-replay: replay_flag = --replay-policy-features
 
-policy-replay:
-	@if [ -z "$(FEATURES)" ]; then echo 'usage: make policy-replay FEATURES=path/to/features.jsonl [STRATEGY_DIR=../data/replay/strategies]'; exit 2; fi
-	cd rust && PG_INSTANCE_ID=local-policy-replay PG_STRATEGY_DIR=$(STRATEGY_DIR) cargo run -p pg-core -- --replay-policy-features ../$(FEATURES)
+strategy-replay policy-replay:
+	@file="$${$(input_var)}"; \
+	if [ -z "$$file" ]; then echo 'usage: make $@ $(input_var)=path/to/input.jsonl [STRATEGY_DIR=../data/replay/strategies]'; exit 2; fi; \
+	case "$$file" in /*) ;; *) file="../$$file" ;; esac; \
+	cd rust && PG_INSTANCE_ID=local-$@ cargo run -p pg-core -- $(replay_flag) "$$file"
 
 docker-up:
 	docker compose up -d --build
