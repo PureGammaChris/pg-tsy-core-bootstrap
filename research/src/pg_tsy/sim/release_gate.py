@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal
+from math import isfinite
 from typing import Literal
 
 Stage = Literal["shadow", "paper", "canary"]
@@ -71,13 +72,22 @@ def review_gate(e: Evidence) -> GateResult:
         reasons.append("lost_ack_fault_injection_unproven")
     if not e.user_stream_reconnect_verified or not e.emergency_exit_verified:
         reasons.append("stream_or_emergency_unverified")
-    if not (0 <= e.p95_latency_ms <= e.p99_latency_ms <= e.max_p99_ms):
+    if not (isfinite(e.max_p99_ms) and 0 <= e.p95_latency_ms <= e.p99_latency_ms <= e.max_p99_ms):
         reasons.append("latency_budget_failed")
     if not (0 <= e.brier <= 1 and 0 <= e.ece <= e.max_ece <= 1):
         reasons.append("calibration_gate_failed")
-    if e.realized_net_quote <= 0 or e.realized_net_quote <= e.baseline_net_quote:
+    if not (
+        e.realized_net_quote.is_finite()
+        and e.baseline_net_quote.is_finite()
+        and e.realized_net_quote > 0
+        and e.realized_net_quote > e.baseline_net_quote
+    ):
         reasons.append("net_alpha_not_demonstrated")
-    if not 0 <= e.max_drawdown_quote <= e.max_allowed_drawdown_quote:
+    if not (
+        e.max_drawdown_quote.is_finite()
+        and e.max_allowed_drawdown_quote.is_finite()
+        and 0 <= e.max_drawdown_quote <= e.max_allowed_drawdown_quote
+    ):
         reasons.append("drawdown_gate_failed")
     if not e.external_reviewer or not e.external_reviewer.strip():
         reasons.append("independent_review_missing")
