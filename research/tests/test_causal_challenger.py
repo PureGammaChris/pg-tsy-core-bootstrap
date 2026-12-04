@@ -146,6 +146,52 @@ def test_release_gate_never_approves_canary_without_operator():
                                operator_canary_authorized=True)).eligible_for_review
 
 
+@pytest.mark.parametrize("value", ["false", 1])
+@pytest.mark.parametrize(("field", "blocker"), [
+    ("no_lookahead", "lookahead_not_disproved"),
+    ("replay_calibrated_to_actual_fills", "fill_model_not_calibrated"),
+    ("fill_history_complete", "order_history_or_ownership_unknown"),
+    ("ownership_reconciled", "order_history_or_ownership_unknown"),
+    ("no_duplicate_exposure_faults", "lost_ack_fault_injection_unproven"),
+    ("user_stream_reconnect_verified", "stream_or_emergency_unverified"),
+    ("emergency_exit_verified", "stream_or_emergency_unverified"),
+    ("operator_canary_authorized", "explicit_canary_authorization_missing"),
+])
+def test_release_gate_requires_boolean_evidence(field, blocker, value):
+    evidence = replace(good_evidence(), stage="canary", operator_canary_authorized=True)
+    result = review_gate(replace(evidence, **{field: value}))
+    assert not result.eligible_for_review
+    assert result.blockers == (blocker,)
+
+
+@pytest.mark.parametrize("value", ["NaN", "sNaN", "Infinity", "-Infinity"])
+@pytest.mark.parametrize(("field", "blocker"), [
+    ("realized_net_quote", "net_alpha_not_demonstrated"),
+    ("baseline_net_quote", "net_alpha_not_demonstrated"),
+    ("max_drawdown_quote", "drawdown_gate_failed"),
+    ("max_allowed_drawdown_quote", "drawdown_gate_failed"),
+])
+def test_release_gate_blocks_nonfinite_quote_evidence(field, blocker, value):
+    result = review_gate(replace(good_evidence(), **{field: D(value)}))
+    assert not result.eligible_for_review
+    assert result.blockers == (blocker,)
+
+
+def test_release_gate_reports_all_failed_metrics_for_one_review():
+    result = review_gate(replace(good_evidence(), max_p99_ms=float("inf"),
+                                 realized_net_quote=D("NaN"), max_drawdown_quote=D("sNaN")))
+    assert not result.eligible_for_review
+    assert set(result.blockers) == {
+        "latency_budget_failed", "net_alpha_not_demonstrated", "drawdown_gate_failed",
+    }
+
+
+def test_release_gate_accepts_finite_values_at_allowed_limits():
+    evidence = replace(good_evidence(), p99_latency_ms=100, max_drawdown_quote=D(5),
+                       realized_net_quote=D("1e1000"))
+    assert review_gate(evidence).eligible_for_review
+
+
 def test_release_gate_faults_costs_and_lookahead_are_fatal():
     blocked = review_gate(replace(good_evidence(), no_duplicate_exposure_faults=False,
                                   no_lookahead=False, realized_net_quote=D(-1),
