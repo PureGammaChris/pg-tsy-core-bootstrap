@@ -44,6 +44,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.98.1
         with:
           components: rustfmt,clippy
+      - name: Test shadow daemon process supervision
+        run: bash ../scripts/ci/test-shadow-daemon-process.sh
       - run: cargo fmt --check
       - run: cargo build -p pg-core
       - name: Start real shadow daemon and prove operator surfaces
@@ -51,15 +53,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          target/debug/pg-core --serve >/tmp/pg-core-daemon.log 2>&1 &
-          pid=$!
-          cleanup() {
-            echo "daemon-smoke: cleanup"
-            kill -INT "$pid" 2>/dev/null || true
-            wait "$pid" 2>/dev/null || true
-            cat /tmp/pg-core-daemon.log || true
-          }
-          trap cleanup EXIT
+          source ../scripts/ci/shadow-daemon-process.sh
+          start_shadow_daemon /tmp/pg-core-daemon.log target/debug/pg-core --serve
 
           echo "daemon-smoke: ready"
           ready=0
@@ -114,10 +109,7 @@ jobs:
           curl --connect-timeout 1 --max-time 3 -fsS             -H "Authorization: Bearer $PG_OBSERVABILITY_TOKEN"             'http://127.0.0.1:18787/v1/events?after=0&limit=20' >/tmp/events.json
           jq -e '.events | any(.type == "observability.enabled")' /tmp/events.json
 
-          echo "daemon-smoke: graceful shutdown"
-          kill -INT "$pid"
-          wait "$pid"
-          trap - EXIT
+          stop_shadow_daemon
 
       - name: Stale market data must force SAFE_HOLD
         timeout-minutes: 4
@@ -129,15 +121,8 @@ jobs:
           PG_MAX_MARKET_STALENESS_MS: "3000"
         run: |
           set -euo pipefail
-          target/debug/pg-core --serve >/tmp/pg-core-stale.log 2>&1 &
-          pid=$!
-          cleanup() {
-            echo "daemon-smoke: cleanup"
-            kill -INT "$pid" 2>/dev/null || true
-            wait "$pid" 2>/dev/null || true
-            cat /tmp/pg-core-stale.log || true
-          }
-          trap cleanup EXIT
+          source ../scripts/ci/shadow-daemon-process.sh
+          start_shadow_daemon /tmp/pg-core-stale.log target/debug/pg-core --serve
 
           echo "daemon-smoke: ready"
           ready=0
@@ -180,10 +165,7 @@ jobs:
             ([.feeds[].status] | any(. == "STALE"))
           ' /tmp/stale-snapshot.json
 
-          echo "daemon-smoke: graceful shutdown"
-          kill -INT "$pid"
-          wait "$pid"
-          trap - EXIT
+          stop_shadow_daemon
 
       - name: Reconcile drift must enter SAFE_HOLD without killing daemon
         timeout-minutes: 4
@@ -200,15 +182,8 @@ jobs:
           PG_SHADOW_RECONCILE_FAULT_QUANTITY: "1"
         run: |
           set -euo pipefail
-          target/debug/pg-core --serve >/tmp/pg-core-reconcile.log 2>&1 &
-          pid=$!
-          cleanup() {
-            echo "daemon-smoke: cleanup"
-            kill -INT "$pid" 2>/dev/null || true
-            wait "$pid" 2>/dev/null || true
-            cat /tmp/pg-core-reconcile.log || true
-          }
-          trap cleanup EXIT
+          source ../scripts/ci/shadow-daemon-process.sh
+          start_shadow_daemon /tmp/pg-core-reconcile.log target/debug/pg-core --serve
 
           echo "daemon-smoke: ready"
           ready=0
@@ -263,10 +238,7 @@ jobs:
           test "$held" -eq 1
           kill -0 "$pid"
 
-          echo "daemon-smoke: graceful shutdown"
-          kill -INT "$pid"
-          wait "$pid"
-          trap - EXIT
+          stop_shadow_daemon
 
       - name: Lease theft must fence and terminate old owner
         timeout-minutes: 4
@@ -277,15 +249,8 @@ jobs:
           PG_LEASE_TTL_SECONDS: "6"
         run: |
           set -euo pipefail
-          target/debug/pg-core --serve >/tmp/pg-core-lease.log 2>&1 &
-          pid=$!
-          cleanup() {
-            echo "daemon-smoke: cleanup"
-            kill -INT "$pid" 2>/dev/null || true
-            wait "$pid" 2>/dev/null || true
-            cat /tmp/pg-core-lease.log || true
-          }
-          trap cleanup EXIT
+          source ../scripts/ci/shadow-daemon-process.sh
+          start_shadow_daemon /tmp/pg-core-lease.log target/debug/pg-core --serve
 
           echo "daemon-smoke: ready"
           ready=0
