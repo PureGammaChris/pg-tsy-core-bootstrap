@@ -22,6 +22,13 @@ pub enum StrategyRegistryError {
     DuplicateStrategy(String),
     #[error("cannot reload {0}: strategy has active or unresolved state")]
     ActiveState(String),
+    #[error("no strategy definitions found in {}", .0.display())]
+    EmptyDirectory(PathBuf),
+    #[error("reload rejected for {}", path.display())]
+    ReloadFile {
+        path: PathBuf,
+        source: Box<StrategyRegistryError>,
+    },
     #[error("dynamic strategy template is not registered for {0}")]
     MissingDynamicTemplate(String),
 }
@@ -72,17 +79,9 @@ impl StrategyRegistry {
     }
 
     pub fn load_dir(path: impl AsRef<Path>) -> Result<Self, StrategyRegistryError> {
-        let path = path.as_ref();
-        let mut entries = fs::read_dir(path)?
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| path.extension().and_then(|value| value.to_str()) == Some("toml"))
-            .collect::<Vec<_>>();
-        entries.sort();
-
         let mut registry = Self::empty();
-        for entry in entries {
-            registry.load_file(&entry)?;
+        for path in strategy_files(path.as_ref())? {
+            registry.load_file(path)?;
         }
         Ok(registry)
     }
@@ -128,47 +127,58 @@ impl StrategyRegistry {
         &mut self,
         path: impl AsRef<Path>,
     ) -> Result<Vec<String>, StrategyRegistryError> {
-        let path = path.as_ref().to_path_buf();
-        let old_ids = self.sources.get(&path).cloned().unwrap_or_default();
-        self.ensure_ids_removable(&old_ids)?;
+        let mut staged = Self::empty();
+        staged.load_file(path)?;
+        self.apply_reload(staged)
+    }
 
-        let definition = StrategyDefinition::from_toml_str(&fs::read_to_string(&path)?)?;
-        if definition.is_dynamic() {
-            for id in &old_ids {
-                self.strategies.remove(id);
-                self.policies.remove(id);
-            }
-            self.dynamic_templates.insert(path.clone(), definition);
-            self.sources.insert(path, Vec::new());
-            return Ok(Vec::new());
+    /// Stage every definition before replacing any running instance.
+    pub fn reload_dir(
+        &mut self,
+        path: impl AsRef<Path>,
+    ) -> Result<Vec<String>, StrategyRegistryError> {
+        let directory = path.as_ref();
+        let paths = strategy_files(directory)?;
+        if paths.is_empty() {
+            return Err(StrategyRegistryError::EmptyDirectory(directory.to_owned()));
         }
+        let mut staged = Self::empty();
+        for path in paths {
+            staged
+                .load_file(&path)
+                .map_err(|source| StrategyRegistryError::ReloadFile {
+                    path,
+                    source: Box::new(source),
+                })?;
+        }
+        self.apply_reload(staged)
+    }
 
-        self.dynamic_templates.remove(&path);
-        let instances = definition.build_instances()?;
-        let policy_instances = definition.build_policy_instances()?;
-        let new_ids = instances
-            .iter()
-            .map(|strategy| strategy.machine.config.strategy_id.clone())
-            .collect::<Vec<_>>();
-
-        for id in &new_ids {
-            if self.strategies.contains_key(id) && !old_ids.contains(id) {
+    fn apply_reload(&mut self, mut staged: Self) -> Result<Vec<String>, StrategyRegistryError> {
+        let mut replaced_ids = BTreeSet::new();
+        for path in staged.sources.keys() {
+            if let Some(ids) = self.sources.get(path) {
+                self.ensure_ids_removable(ids)?;
+                replaced_ids.extend(ids.iter().map(String::as_str));
+            }
+        }
+        for id in staged.strategies.keys() {
+            if self.strategies.contains_key(id) && !replaced_ids.contains(id.as_str()) {
                 return Err(StrategyRegistryError::DuplicateStrategy(id.clone()));
             }
         }
 
-        for id in &old_ids {
-            self.strategies.remove(id);
-            self.policies.remove(id);
-        }
-        for strategy in instances {
-            self.strategies
-                .insert(strategy.machine.config.strategy_id.clone(), strategy);
-        }
-        for policy in policy_instances {
-            self.policies.insert(policy.strategy_id.clone(), policy);
-        }
-        self.sources.insert(path, new_ids.clone());
+        let new_ids = staged.sources.values().flatten().cloned().collect();
+        self.strategies
+            .retain(|id, _| !replaced_ids.contains(id.as_str()));
+        self.policies
+            .retain(|id, _| !replaced_ids.contains(id.as_str()));
+        self.dynamic_templates
+            .retain(|path, _| !staged.sources.contains_key(path));
+        self.strategies.append(&mut staged.strategies);
+        self.policies.append(&mut staged.policies);
+        self.dynamic_templates.append(&mut staged.dynamic_templates);
+        self.sources.append(&mut staged.sources);
         Ok(new_ids)
     }
 
@@ -378,6 +388,18 @@ impl StrategyRegistry {
     pub fn get_mut(&mut self, strategy_id: &str) -> Option<&mut AutomatedStrategy> {
         self.strategies.get_mut(strategy_id)
     }
+}
+
+fn strategy_files(directory: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(directory)? {
+        let path = entry?.path();
+        if path.extension().and_then(|value| value.to_str()) == Some("toml") {
+            files.push(path);
+        }
+    }
+    files.sort();
+    Ok(files)
 }
 
 fn event_matches_strategy(event: &MarketEvent, strategy: &AutomatedStrategy) -> bool {
