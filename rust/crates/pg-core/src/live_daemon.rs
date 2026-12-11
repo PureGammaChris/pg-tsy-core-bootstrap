@@ -2,6 +2,7 @@ use crate::{
     dynamic_universe::{DynamicUniverseResolution, refresh_dynamic_universe},
     health::{ControlCommand, HealthSnapshot, HealthState},
     operator_control::{OperatorCommand, OperatorControl, OperatorReply},
+    reload_strategies,
     secrets::{bool_env, optional_secret, required_secret, required_value},
     unattended_guard::{EntryGuard, policy_order_busy},
 };
@@ -35,7 +36,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     env,
     net::SocketAddr,
-    path::Path,
     sync::Arc,
     time::Duration,
 };
@@ -1052,8 +1052,8 @@ pub async fn serve(config: RunConfig, mut registry: StrategyRegistry) -> Result<
             Some(command) = control_rx.recv() => {
                 match command {
                     ControlCommand::ReloadStrategies => {
-                        // A failed reload can have partially changed the registry.
-                        // A passing periodic reconcile must never lift this pause.
+                        // Keep exposure paused until the reloaded topology and
+                        // a subsequent reconciliation both pass.
                         risk_limits.allow_new_exposure = false;
                         entry_guard.begin_topology_change();
                         match reload_strategies(&mut registry, strategy_dir.as_deref()) {
@@ -1991,32 +1991,6 @@ async fn apply_shutdown_policy(
         }
     }
     Ok(())
-}
-
-fn reload_strategies(
-    registry: &mut StrategyRegistry,
-    strategy_dir: Option<&Path>,
-) -> Result<Vec<String>> {
-    let dir = strategy_dir.context("no strategy directory is configured for reload")?;
-    let mut entries = std::fs::read_dir(dir)
-        .with_context(|| format!("failed to read {}", dir.display()))?
-        .filter_map(std::result::Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().and_then(|value| value.to_str()) == Some("toml"))
-        .collect::<Vec<_>>();
-    entries.sort();
-    if entries.is_empty() {
-        bail!("no strategy definitions found in {}", dir.display());
-    }
-    let mut reloaded = Vec::new();
-    for entry in entries {
-        reloaded.extend(
-            registry
-                .reload_file(&entry)
-                .with_context(|| format!("reload rejected for {}", entry.display()))?,
-        );
-    }
-    Ok(reloaded)
 }
 
 fn blocking_gate_names(checklist: &StartupChecklist, mode: RunMode) -> Vec<String> {

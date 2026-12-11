@@ -1,4 +1,5 @@
 use crate::health::{ControlCommand, HealthSnapshot, HealthState};
+use crate::reload_strategies;
 use anyhow::{Context, Result, bail};
 use pg_execution::{
     ExecutionAdapter, OrderLocator, ShadowAdapterConfig, ShadowExecutionAdapter, ShadowFillMode,
@@ -867,35 +868,6 @@ fn build_intent(
     }
 }
 
-/// Re-validate and swap strategy definitions without restarting the process.
-fn reload_strategies(
-    registry: &mut StrategyRegistry,
-    strategy_dir: Option<&Path>,
-) -> Result<Vec<String>> {
-    let dir = strategy_dir.context("no strategy directory is configured for reload")?;
-    let mut entries = std::fs::read_dir(dir)
-        .with_context(|| format!("failed to read {}", dir.display()))?
-        .filter_map(std::result::Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().and_then(|value| value.to_str()) == Some("toml"))
-        .collect::<Vec<_>>();
-    entries.sort();
-    if entries.is_empty() {
-        bail!("no strategy definitions found in {}", dir.display());
-    }
-
-    // Validate everything before swapping anything, so a broken edit cannot leave
-    // the runtime with a partially replaced strategy set.
-    let mut reloaded = Vec::new();
-    for entry in entries {
-        let ids = registry
-            .reload_file(&entry)
-            .with_context(|| format!("reload rejected for {}", entry.display()))?;
-        reloaded.extend(ids);
-    }
-    Ok(reloaded)
-}
-
 /// Apply the configured shutdown policy to strategy-owned exposure only.
 async fn apply_shutdown_policy(
     policy: ShutdownPolicy,
@@ -1363,4 +1335,71 @@ fn now_ns() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock before unix epoch")
         .as_nanos() as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn definition(id: &str, quantity: u32) -> String {
+        format!(
+            r#"
+                [universe]
+                venue = "HYPERLIQUID"
+                assets = ["HYPE"]
+
+                [strategy]
+                id = "{id}"
+                order_quantity = "{quantity}"
+                entry_score = 0.30
+                exit_score = 0.05
+            "#
+        )
+    }
+
+    #[test]
+    fn rejected_reload_keeps_the_running_strategy_set() {
+        let dir = std::env::temp_dir().join(format!("pg-core-reload-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let first = dir.join("a.toml");
+        let next = dir.join("z.toml");
+        std::fs::write(&first, definition("first", 1)).unwrap();
+        std::fs::write(&next, definition("next", 2)).unwrap();
+        let mut registry = StrategyRegistry::load_dir(&dir).unwrap();
+
+        std::fs::write(&first, definition("first", 3)).unwrap();
+        std::fs::write(&next, "invalid TOML").unwrap();
+        let rejected = reload_strategies(&mut registry, Some(&dir));
+        let first_after_rejection = registry.policy("first").unwrap().order_quantity;
+        let next_after_rejection = registry.policy("next").unwrap().order_quantity;
+
+        std::fs::write(&next, definition("next", 4)).unwrap();
+        registry.get_mut("next").unwrap().machine.state.net_quantity = Decimal::ONE;
+        let rejected_active = reload_strategies(&mut registry, Some(&dir));
+        let first_after_active = registry.policy("first").unwrap().order_quantity;
+        registry.get_mut("next").unwrap().machine.state.net_quantity = Decimal::ZERO;
+
+        let reloaded = reload_strategies(&mut registry, Some(&dir));
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert!(rejected.unwrap_err().to_string().contains("z.toml"));
+        assert_eq!(first_after_rejection, Decimal::ONE);
+        assert_eq!(next_after_rejection, Decimal::from(2));
+        assert!(
+            rejected_active
+                .unwrap_err()
+                .to_string()
+                .contains("active or unresolved state")
+        );
+        assert_eq!(first_after_active, Decimal::ONE);
+        assert_eq!(reloaded.unwrap(), ["first", "next"]);
+        assert_eq!(
+            registry.policy("first").unwrap().order_quantity,
+            Decimal::from(3)
+        );
+        assert_eq!(
+            registry.policy("next").unwrap().order_quantity,
+            Decimal::from(4)
+        );
+    }
 }

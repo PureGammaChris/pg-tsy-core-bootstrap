@@ -89,6 +89,14 @@ fn load_strategy_registry() -> Result<Option<StrategyRegistry>> {
     Ok(Some(registry))
 }
 
+pub(crate) fn reload_strategies(
+    registry: &mut StrategyRegistry,
+    strategy_dir: Option<&Path>,
+) -> Result<Vec<String>> {
+    let dir = strategy_dir.context("no strategy directory is configured for reload")?;
+    registry.reload_dir(dir).map_err(Into::into)
+}
+
 fn replay_market_events(registry: &mut StrategyRegistry, path: &Path) -> Result<()> {
     let file = fs::File::open(path)
         .with_context(|| format!("failed to open market-event replay {}", path.display()))?;
