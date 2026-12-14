@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pg-tsy-research"
-version = "0.2.0rc1"
+version = "0.2.0rc2"
 description = "Research plane for pg-tsy-core"
 requires-python = ">=3.11"
 dependencies = [
@@ -12,6 +12,17 @@ dependencies = [
   "polars>=1.0",
   "pyarrow>=16",
 ]
+
+[project.readme]
+content-type = "text/markdown"
+text = """
+# PG-TSY research
+
+Compute versioned factors on Polars data frames and evaluate them offline.
+The base package supports factor calculations without a Rust binary or exchange
+credentials. See the research README in the source distribution for a worked
+example and migration guidance.
+"""
 
 [project.optional-dependencies]
 ml = ["torch>=2.4"]
