@@ -218,6 +218,11 @@ pub async fn serve(config: RunConfig, mut registry: StrategyRegistry) -> Result<
     let mut live_policy_intents: BTreeMap<String, (Venue, String)> = BTreeMap::new();
     let mut orders_journaled: u64 = 0;
     let mut reconcile_clean = true;
+    // Keep the registered listener alive while a selected branch awaits I/O.
+    // Dropping it would leave Tokio's OS handler active but no listener to
+    // receive SIGINT until the next iteration.
+    let shutdown = tokio::signal::ctrl_c();
+    tokio::pin!(shutdown);
     let result: Result<()> = loop {
         tokio::select! {
             biased;
@@ -257,6 +262,13 @@ pub async fn serve(config: RunConfig, mut registry: StrategyRegistry) -> Result<
                         break Err(anyhow::anyhow!("runtime lease heartbeat stopped unexpectedly"));
                     }
                 }
+            }
+            signal = &mut shutdown => {
+                if let Err(error) = signal {
+                    break Err(error).context("shadow shutdown signal listener failed");
+                }
+                tracing::info!("shutdown signal received");
+                break Ok(());
             }
             _ = reconcile_tick.tick() => {
                 if let Some(fault) = reconcile_fault.as_mut() {
@@ -474,11 +486,6 @@ pub async fn serve(config: RunConfig, mut registry: StrategyRegistry) -> Result<
                     snapshot.open_orders = open_orders;
                     snapshot.orders_journaled_total = orders_journaled;
                 }).await;
-            }
-            signal = tokio::signal::ctrl_c() => {
-                signal?;
-                tracing::info!("shutdown signal received");
-                break Ok(());
             }
         }
     };
